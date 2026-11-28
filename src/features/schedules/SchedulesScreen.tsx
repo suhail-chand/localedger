@@ -361,7 +361,7 @@ export function SchedulesScreen() {
       ) : null}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold">Scheduled transactions</h2>
+          <h2 className="text-xl font-semibold">Scheduled transactions (α)</h2>
           <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Plan upcoming entries and EMI series.
           </p>

@@ -141,8 +141,8 @@ export function TransactionFilters({
       .map((payee) => ({
         group: payee.groupId
           ? (payeeGroups.find((item) => item.id === payee.groupId)?.name ??
-            "Ungrouped")
-          : "Ungrouped",
+            "Other")
+          : "Other",
         id: payee.id,
         label: payee.name,
       })),

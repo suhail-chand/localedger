@@ -211,7 +211,7 @@ export function PayeesScreen() {
 
   return (
     <section className="mx-auto w-full max-w-5xl">
-      <div className="mb-6 flex items-center justify-between gap-4">
+      <div className="mb-6 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
           <Users className="h-6 w-6 text-blue-600" />
           <h1 className="text-2xl font-semibold">Payees</h1>
@@ -286,7 +286,7 @@ export function PayeesScreen() {
           ))}
           {ungrouped.length > 0 ? (
             <section className="mb-6">
-              <h2 className="mb-3 text-lg font-semibold">Ungrouped</h2>
+              <h2 className="mb-3 text-lg font-semibold">Other</h2>
               <div className="space-y-2">{ungrouped.map(renderPayee)}</div>
             </section>
           ) : null}
@@ -358,7 +358,7 @@ export function PayeesScreen() {
               }
               className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 dark:border-gray-700 dark:bg-gray-900"
             >
-              <option value="">Ungrouped</option>
+              <option value="">Other</option>
               {groups.map((group) => (
                 <option key={group.id} value={group.id}>
                   {group.name}
