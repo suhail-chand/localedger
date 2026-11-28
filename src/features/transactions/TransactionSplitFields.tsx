@@ -225,8 +225,8 @@ export function TransactionSplitFields({
                       payee.groupId
                         ? (payeeGroups.find(
                             (group) => group.id === payee.groupId,
-                          )?.name ?? "Ungrouped")
-                        : "Ungrouped",
+                          )?.name ?? "Other")
+                        : "Other",
                     ).map(([group, groupedPayees]) => (
                       <optgroup key={group} label={group}>
                         {groupedPayees.map((payee) => (
