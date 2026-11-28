@@ -14,7 +14,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.png"],
+      includeAssets: ["./icons/brand/favicon.png"],
       manifest: {
         name: "Localedger",
         short_name: "Localedger",
