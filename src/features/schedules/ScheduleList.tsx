@@ -15,6 +15,7 @@ type ScheduleListProps = {
   delivery?: { scheduleId: string; result: IcsDeliveryResult } | null;
   onEdit: (schedule: ScheduledTransaction) => void;
   onPause: (schedule: ScheduledTransaction) => void;
+  onResume: (schedule: ScheduledTransaction) => void;
   onEnd: (schedule: ScheduledTransaction) => void;
   onRecord: (schedule: ScheduledTransaction, occurrenceAt: string) => void;
   onEditRecord: (schedule: ScheduledTransaction, occurrenceAt: string) => void;
@@ -37,6 +38,7 @@ export function ScheduleList({
   delivery,
   onEdit,
   onPause,
+  onResume,
   onEnd,
   onRecord,
   onEditRecord,
@@ -65,15 +67,20 @@ export function ScheduleList({
         intervalMilliseconds +
         86_400_000,
     ).toISOString();
-    const possibleOccurrences = occurrences(
-      {
-        recurrence: schedule.recurrence,
-        startAt: schedule.startAt,
-        endAt: schedule.endAt,
-        maxEntries: schedule.maxEntries,
-      },
-      { to: horizon },
-    );
+    const possibleOccurrences =
+      schedule.emi && "installments" in schedule.emi
+        ? schedule.emi.installments
+            .map((row) => row.dueAt)
+            .filter((occurrenceAt) => occurrenceAt <= horizon)
+        : occurrences(
+            {
+              recurrence: schedule.recurrence,
+              startAt: schedule.startAt,
+              endAt: schedule.endAt,
+              maxEntries: schedule.maxEntries,
+            },
+            { to: horizon },
+          );
     const nextOccurrenceAt = possibleOccurrences.find(
       (occurrenceAt) => !handled.has(occurrenceAt),
     );
@@ -251,6 +258,14 @@ export function ScheduleList({
               {schedule.status === "active" ? (
                 <Button variant="secondary" onClick={() => onPause(schedule)}>
                   Pause
+                </Button>
+              ) : null}
+              {schedule.status === "paused" ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => onResume(schedule)}
+                >
+                  Resume
                 </Button>
               ) : null}
               {schedule.status !== "completed" ? (

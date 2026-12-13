@@ -1022,8 +1022,11 @@ export {
   endSchedule,
   evaluateSchedules,
   pauseSchedule,
+  resumeSchedule,
+  scheduleTemplateForOccurrence,
   recordScheduleOccurrence,
   skipScheduleOccurrence,
+  updateEmiSchedule,
   OccurrenceAlreadyRecordedError,
   OccurrenceAlreadySkippedError,
 } from "@/data/scheduleEvaluation";

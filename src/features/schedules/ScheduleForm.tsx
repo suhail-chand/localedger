@@ -6,11 +6,13 @@ import { Button } from "@/components/Button";
 import { evaluateCalculatorExpression } from "@/domain/calculator";
 import { paiseToRupeesString } from "@/domain/money";
 import { scheduledTransactionSchema } from "@/domain/schemas";
+import { SEED_IDS } from "@/data/seed";
 import type {
   Account,
   Category,
   CategoryGroup,
   Label,
+  OccurrenceRecord,
   Payee,
   PayeeGroup,
   ScheduledTransaction,
@@ -22,13 +24,18 @@ import {
   type SplitFormValues,
 } from "@/features/transactions/TransactionSplitFields";
 import { occurrences } from "@/domain/recurrence";
-import { EmiReview } from "./EmiReview";
+import {
+  EmiReview,
+  type EmiReviewCalculation,
+  type EmiReviewEditing,
+} from "./EmiReview";
 
 type EmiApproval = {
   principalAccountId: string;
   loanAccountId: string;
   breakdown: EmiInstalment[];
   dueDates: string[];
+  calculation?: EmiReviewCalculation;
 };
 
 type ScheduleFormProps = {
@@ -42,11 +49,15 @@ type ScheduleFormProps = {
   onSubmit: (schedule: ScheduledTransaction) => Promise<void>;
   onEmiSubmit: (
     title: string,
-    startAt: string,
     autoRecord: boolean,
     approval: EmiApproval,
+    editing?: ScheduledTransaction,
   ) => Promise<void>;
   onDelete: (schedule: ScheduledTransaction) => void;
+  handledOccurrences?: Pick<
+    OccurrenceRecord,
+    "occurrenceAt" | "outcome"
+  >[];
 };
 
 function localDateTimeValue(date = new Date()): string {
@@ -67,6 +78,47 @@ function splitToForm(split: Split): SplitFormValues {
   };
 }
 
+function emiReviewEditing(
+  schedule: ScheduledTransaction | undefined,
+): EmiReviewEditing | undefined {
+  const emi = schedule?.emi;
+  if (!schedule || !emi) return undefined;
+  if ("installments" in emi) return emi;
+
+  const transfer = schedule.template.splits.find(
+    (split) => split.type === "transfer",
+  );
+  if (!transfer || transfer.type !== "transfer") return undefined;
+  const interestSplit = schedule.template.splits.find(
+    (split) => split.type === "expense" && split.note === "Interest",
+  );
+  const taxSplit = schedule.template.splits.find(
+    (split) => split.type === "expense" && split.note === "Tax",
+  );
+
+  return {
+    principalAccountId: transfer.fromAccountId,
+    loanAccountId: transfer.toAccountId,
+    interestCategoryId:
+      interestSplit?.type === "expense"
+        ? (interestSplit.categoryId ?? SEED_IDS.interest)
+        : SEED_IDS.interest,
+    taxCategoryId:
+      taxSplit?.type === "expense"
+        ? (taxSplit.categoryId ?? SEED_IDS.tax)
+        : SEED_IDS.tax,
+    installments: [
+      {
+        index: emi.index,
+        dueAt: schedule.startAt,
+        principal: emi.principal,
+        interest: emi.interest,
+        tax: emi.tax,
+      },
+    ],
+  };
+}
+
 export function ScheduleForm({
   editing,
   accounts,
@@ -78,6 +130,7 @@ export function ScheduleForm({
   onSubmit,
   onEmiSubmit,
   onDelete,
+  handledOccurrences = [],
 }: ScheduleFormProps) {
   const availableAccounts = accounts.filter(
     (account) => !account.deleted && !account.hideFromTransactions,
@@ -134,13 +187,18 @@ export function ScheduleForm({
   const [saving, setSaving] = useState(false);
 
   const selectableAccounts = useMemo(
-    () => accounts.filter((account) => !account.deleted),
+    () =>
+      accounts.filter(
+        (account) => !account.deleted && !account.hideFromTransactions,
+      ),
     [accounts],
   );
   const parsedStartAt = new Date(startAt);
   const startAtIso = Number.isNaN(parsedStartAt.getTime())
     ? undefined
     : parsedStartAt.toISOString();
+  const editingEmi =
+    editing?.scheduleType === "emi" ? emiReviewEditing(editing) : undefined;
 
   function addSplit(): void {
     setSplits((current) => [
@@ -274,6 +332,7 @@ export function ScheduleForm({
           Schedule type
           <select
             value={scheduleType}
+            disabled={Boolean(editingEmi)}
             onChange={(event) =>
               setScheduleType(
                 event.target.value as ScheduledTransaction["scheduleType"],
@@ -291,21 +350,37 @@ export function ScheduleForm({
           <input
             type="datetime-local"
             value={startAt}
+            disabled={Boolean(editingEmi)}
             onChange={(event) => setStartAt(event.target.value)}
             className="mt-1 min-h-11 w-full rounded-lg border px-3 dark:border-gray-700 dark:bg-gray-950"
           />
         </label>
         {scheduleType === "emi" ? (
-          <EmiReview
-            accounts={selectableAccounts}
-            startAt={startAtIso}
-            onApprove={(approval) => {
-              if (!startAtIso) {
-                throw new Error("A valid start date and time is required");
-              }
-              return onEmiSubmit(title, startAtIso, autoRecord, approval);
-            }}
-          />
+          editing && !editingEmi ? (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+              This older EMI entry cannot be edited as a series.
+            </p>
+          ) : (
+            <EmiReview
+              accounts={editingEmi ? accounts : selectableAccounts}
+              startAt={startAtIso}
+              autoRecord={autoRecord}
+              onAutoRecordChange={setAutoRecord}
+              editing={editingEmi}
+              handledOccurrences={handledOccurrences}
+              onApprove={(approval) => {
+                if (!title.trim()) {
+                  throw new Error("Title is required");
+                }
+                return onEmiSubmit(
+                  title,
+                  autoRecord,
+                  approval,
+                  editingEmi ? editing : undefined,
+                );
+              }}
+            />
+          )
         ) : (
           <>
             {scheduleType === "recurring" ? (
@@ -413,14 +488,16 @@ export function ScheduleForm({
             </label>
           </>
         )}
-        <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
-          <input
-            type="checkbox"
-            checked={autoRecord}
-            onChange={(event) => setAutoRecord(event.target.checked)}
-          />
-          Automatically record at due time
-        </label>
+        {scheduleType !== "emi" || (editing && !editingEmi) ? (
+          <label className="flex min-h-11 items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={autoRecord}
+              onChange={(event) => setAutoRecord(event.target.checked)}
+            />
+            Automatically record at due time
+          </label>
+        ) : null}
         {scheduleType !== "emi" ? (
           <Button type="submit" disabled={saving} className="w-full">
             {saving ? "Saving..." : "Save schedule"}

@@ -13,7 +13,7 @@ import {
   ensureDatabaseReady,
   type LocaledgerDatabase,
 } from "@/data/db";
-import { SEED_IDS, seedDefaults } from "@/data/seed";
+import { ensureEmiCategories, SEED_IDS, seedDefaults } from "@/data/seed";
 import { toPaise } from "@/domain/money";
 
 const databases: LocaledgerDatabase[] = [];
@@ -169,6 +169,16 @@ describe("Localedger IndexedDB foundation", () => {
       kind: "income",
       deleted: false,
     });
+    expect(await database.categories.get(SEED_IDS.interest)).toMatchObject({
+      name: "Interest",
+      kind: "expense",
+      deleted: false,
+    });
+    expect(await database.categories.get(SEED_IDS.tax)).toMatchObject({
+      name: "Tax",
+      kind: "expense",
+      deleted: false,
+    });
 
     const unspecified = await database.payees
       .where("name")
@@ -235,6 +245,68 @@ describe("Localedger IndexedDB foundation", () => {
         deleted: false,
       });
     }
+  });
+
+  it("migrates schema v2 without changing existing EMI data", async () => {
+    const database = createNamedDatabase("localedger-v2-emi-migration");
+    await ensureDatabaseReady(database);
+    const schedule = {
+      id: "50000000-0000-4000-8000-000000000001",
+      createdAt: "2026-11-26T10:00:00.000Z",
+      updatedAt: "2026-11-26T10:00:00.000Z",
+      deleted: false,
+      scheduleType: "emi" as const,
+      template: {
+        title: "Legacy loan",
+        occurredAt: "2026-11-26T10:00:00.000Z",
+        currency: "INR" as const,
+        splits: [
+          {
+            id: "60000000-0000-4000-8000-000000000001",
+            type: "transfer" as const,
+            amount: toPaise(500),
+            fromAccountId: "10000000-0000-4000-8000-000000000001",
+            toAccountId: "10000000-0000-4000-8000-000000000002",
+            note: "Principal",
+          },
+        ],
+        labelIds: [],
+        status: "cleared" as const,
+        note: "",
+      },
+      recurrence: { type: "every" as const, n: 1, unit: "month" as const },
+      startAt: "2026-11-26T10:00:00.000Z",
+      maxEntries: 1,
+      autoRecord: false,
+      status: "active" as const,
+      emi: {
+        principalAccountId: "10000000-0000-4000-8000-000000000001",
+        loanAccountId: "10000000-0000-4000-8000-000000000002",
+        interestCategoryId: SEED_IDS.interest,
+        taxCategoryId: SEED_IDS.tax,
+        installments: [
+          {
+            index: 0,
+            dueAt: "2026-11-26T10:00:00.000Z",
+            principal: toPaise(500),
+            interest: toPaise(25),
+            tax: toPaise(0),
+          },
+        ],
+      },
+    };
+    await database.scheduledTransactions.put(schedule);
+    await database.metadata.put({ key: "schema", version: 2 });
+
+    await ensureDatabaseReady(database);
+
+    expect(await database.metadata.get("schema")).toEqual({
+      key: "schema",
+      version: LOCAL_SCHEMA_VERSION,
+    });
+    expect(await database.scheduledTransactions.get(schedule.id)).toEqual(
+      schedule,
+    );
   });
 
   it("seeding is idempotent", async () => {
@@ -368,5 +440,25 @@ describe("Localedger IndexedDB foundation", () => {
     expect(() => assertSupportedSchemaVersion(-1)).toThrow(
       "IndexedDB schema version is invalid",
     );
+  });
+});
+
+it("ensures canonical EMI categories exist in an initialized database", async () => {
+  const database = createNamedDatabase("localedger-emi-categories");
+  await ensureDatabaseReady(database);
+  await database.categories.delete(SEED_IDS.interest);
+  await database.categories.delete(SEED_IDS.tax);
+
+  await ensureEmiCategories(database);
+
+  expect(await database.categories.get(SEED_IDS.interest)).toMatchObject({
+    name: "Interest",
+    kind: "expense",
+    deleted: false,
+  });
+  expect(await database.categories.get(SEED_IDS.tax)).toMatchObject({
+    name: "Tax",
+    kind: "expense",
+    deleted: false,
   });
 });

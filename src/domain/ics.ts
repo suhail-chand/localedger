@@ -1,5 +1,11 @@
-import { formatInr } from "@/domain/money";
+import { formatInr, sumPaise } from "@/domain/money";
 import type { Paise, ScheduledTransaction, Split } from "@/domain/types";
+
+type EmiSeries = Extract<
+  NonNullable<ScheduledTransaction["emi"]>,
+  { installments: unknown[] }
+>;
+type EmiSeriesInstalment = EmiSeries["installments"][number];
 
 export interface IcsExportOptions {
   dtstamp: string;
@@ -94,33 +100,63 @@ function recurrenceRule(schedule: ScheduledTransaction): string[] {
   return [`RRULE:${parts.join(";")}`];
 }
 
-function emiAmount(schedule: ScheduledTransaction): Paise {
+function emiAmount(
+  schedule: ScheduledTransaction,
+  installment?: EmiSeriesInstalment,
+): Paise {
+  if (installment) {
+    return sumPaise([
+      installment.principal,
+      installment.interest,
+      installment.tax,
+    ]);
+  }
   if (!schedule.emi) {
     return splitAmount(schedule.template.splits);
   }
-  return Number(
-    BigInt(schedule.emi.principal) +
-      BigInt(schedule.emi.interest) +
-      BigInt(schedule.emi.tax),
-  ) as Paise;
+  if ("installments" in schedule.emi) {
+    const first = schedule.emi.installments[0];
+    if (!first) {
+      return splitAmount(schedule.template.splits);
+    }
+    return emiAmount(schedule, first);
+  }
+  return sumPaise([
+    schedule.emi.principal,
+    schedule.emi.interest,
+    schedule.emi.tax,
+  ]);
 }
 
-function emiDescription(schedule: ScheduledTransaction): string {
+function emiDescription(
+  schedule: ScheduledTransaction,
+  installment?: EmiSeriesInstalment,
+): string {
   if (!schedule.emi) {
     return schedule.template.note;
   }
-  const principal = formatInr(schedule.emi.principal, "none");
-  const interest = formatInr(schedule.emi.interest, "none");
-  const tax = formatInr(schedule.emi.tax, "none");
+  const amounts =
+    installment ??
+    ("installments" in schedule.emi
+      ? schedule.emi.installments[0]
+      : schedule.emi);
+  if (!amounts) {
+    return schedule.template.note;
+  }
+  const principal = formatInr(amounts.principal, "none");
+  const interest = formatInr(amounts.interest, "none");
+  const tax = formatInr(amounts.tax, "none");
   return `Principal: ${principal}\\nInterest: ${interest}\\nTax: ${tax}`;
 }
 
 function eventLines(
   schedule: ScheduledTransaction,
   options: IcsExportOptions,
+  installment?: EmiSeriesInstalment,
 ): string[] {
   assertUtcIso(options.dtstamp, "DTSTAMP timestamp");
-  assertUtcIso(schedule.startAt, "schedule start timestamp");
+  const startAt = installment?.dueAt ?? schedule.startAt;
+  assertUtcIso(startAt, "schedule start timestamp");
   if (schedule.endAt) {
     assertUtcIso(schedule.endAt, "schedule end timestamp");
   }
@@ -130,30 +166,39 @@ function eventLines(
     throw new RangeError("Reminder lead time must be a non-negative integer");
   }
 
-  const amount = emiAmount(schedule);
+  const amount = emiAmount(schedule, installment);
   const amountText = formatInr(amount, "none");
   const occurrenceIndex =
-    schedule.scheduleType === "emi" && schedule.emi
-      ? `-${schedule.emi.index + 1}`
+    installment
+      ? `-${installment.index + 1}`
+      : schedule.scheduleType === "emi" &&
+          schedule.emi &&
+          !("installments" in schedule.emi)
+        ? `-${schedule.emi.index + 1}`
       : "";
   const uid = `${schedule.id}${occurrenceIndex}@localedger`;
-  const description = emiDescription(schedule);
+  const description = emiDescription(schedule, installment);
   const appDescription = options.appUrl
     ? `${description}\\n${options.appUrl}`
     : description;
+  const summary = `Pay: ${schedule.template.title}${
+    installment
+      ? ` (Instalment ${installment.index + 1} of ${schedule.emi && "installments" in schedule.emi ? schedule.emi.installments.length : 1})`
+      : ""
+  } (${amountText})`;
 
   return [
     "BEGIN:VEVENT",
     `UID:${uid}`,
     `DTSTAMP:${formatIcsUtc(options.dtstamp)}`,
-    `DTSTART:${formatIcsUtc(schedule.startAt)}`,
-    ...recurrenceRule(schedule),
-    `SUMMARY:${escapeIcsText(`Pay: ${schedule.template.title} (${amountText})`)}`,
+    `DTSTART:${formatIcsUtc(startAt)}`,
+    ...(installment ? [] : recurrenceRule(schedule)),
+    `SUMMARY:${escapeIcsText(summary)}`,
     `DESCRIPTION:${escapeIcsText(appDescription.replaceAll("\\n", "\n"))}`,
     "BEGIN:VALARM",
     "ACTION:DISPLAY",
     `TRIGGER:-PT${leadMinutes}M`,
-    `DESCRIPTION:${escapeIcsText(`Pay: ${schedule.template.title} (${amountText})`)}`,
+    `DESCRIPTION:${escapeIcsText(summary)}`,
     "END:VALARM",
     "END:VEVENT",
   ];
@@ -165,7 +210,13 @@ export function buildIcsCalendar(
 ): string {
   const eventLinesForSchedules = schedules
     .filter((schedule) => !schedule.deleted)
-    .flatMap((schedule) => eventLines(schedule, options));
+    .flatMap((schedule) =>
+      schedule.emi && "installments" in schedule.emi
+        ? schedule.emi.installments.flatMap((installment) =>
+            eventLines(schedule, options, installment),
+          )
+        : eventLines(schedule, options),
+    );
 
   const lines = [
     "BEGIN:VCALENDAR",

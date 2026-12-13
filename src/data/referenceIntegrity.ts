@@ -142,6 +142,46 @@ export async function assertScheduleReferencesAvailable(
     updatedAt: schedule.updatedAt,
     deleted: schedule.deleted,
   });
+  if (schedule.emi && "installments" in schedule.emi) {
+    await assertActiveRecord(
+      database,
+      "accounts",
+      schedule.emi.principalAccountId,
+      "account",
+    );
+    await assertActiveRecord(
+      database,
+      "accounts",
+      schedule.emi.loanAccountId,
+      "account",
+    );
+    if (schedule.emi.installments.some((row) => row.interest > 0)) {
+      await assertActiveRecord(
+        database,
+        "categories",
+        schedule.emi.interestCategoryId,
+        "category",
+      );
+      await assertCategoryKindAvailable(
+        database,
+        schedule.emi.interestCategoryId,
+        "expense",
+      );
+    }
+    if (schedule.emi.installments.some((row) => row.tax > 0)) {
+      await assertActiveRecord(
+        database,
+        "categories",
+        schedule.emi.taxCategoryId,
+        "category",
+      );
+      await assertCategoryKindAvailable(
+        database,
+        schedule.emi.taxCategoryId,
+        "expense",
+      );
+    }
+  }
 }
 
 export async function assertCategoryGroupAvailable(
