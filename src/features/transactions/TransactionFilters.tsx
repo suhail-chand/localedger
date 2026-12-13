@@ -297,7 +297,7 @@ export function TransactionFilters({
           </select>
         </label>
       </div>
-      <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-gray-200 pt-3 dark:border-gray-800">
+      <div className="mt-4 mb-3 flex flex-wrap justify-end gap-2 border-t border-gray-200 pt-3 dark:border-gray-800">
         <Button variant="secondary" onClick={clearFilters}>
           Clear filters
         </Button>

@@ -218,6 +218,73 @@ describe("transactions and schedules", () => {
       "recurring",
     );
   });
+
+  it("accepts saved EMI calculation inputs and legacy series without them", () => {
+    const schedule = {
+      ...base,
+      scheduleType: "emi",
+      template: {
+        title: "Home loan",
+        occurredAt: base.createdAt,
+        currency: "INR",
+        splits: [
+          {
+            id: base.id,
+            type: "expense",
+            amount: 100,
+            accountId: base.id,
+            note: "",
+          },
+        ],
+        labelIds: [],
+        status: "cleared",
+        note: "",
+      },
+      recurrence: { type: "every", n: 1, unit: "month" },
+      startAt: base.createdAt,
+      maxEntries: 1,
+      autoRecord: false,
+      status: "active",
+      emi: {
+        principalAccountId: "10000000-0000-4000-8000-000000000001",
+        loanAccountId: "10000000-0000-4000-8000-000000000002",
+        interestCategoryId: "20000000-0000-4000-8000-000000000001",
+        taxCategoryId: "20000000-0000-4000-8000-000000000002",
+        installments: [
+          {
+            index: 0,
+            dueAt: base.createdAt,
+            principal: 100,
+            interest: 10,
+            tax: 2,
+          },
+        ],
+      },
+    };
+
+    expect(
+      scheduledTransactionSchema.parse({
+        ...schedule,
+        emi: {
+          ...schedule.emi,
+          calculation: {
+            annualInterestRateBps: 1_234,
+            taxRateBps: 1_800,
+            interestType: "reducing",
+          },
+        },
+      }).emi,
+    ).toMatchObject({
+      calculation: {
+        annualInterestRateBps: 1_234,
+        taxRateBps: 1_800,
+        interestType: "reducing",
+      },
+    });
+    expect(scheduledTransactionSchema.parse(schedule).emi).not.toHaveProperty(
+      "calculation",
+    );
+  });
 });
 
 describe("settings", () => {

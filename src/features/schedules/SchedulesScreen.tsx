@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { CalendarClock, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { Button } from "@/components/Button";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Sheet } from "@/components/Sheet";
-import { db } from "@/data/db";
+import { db, ensureDatabaseReady } from "@/data/db";
+import { ensureEmiCategories } from "@/data/seed";
 import {
   createAccountRepository,
   createCategoryGroupRepository,
@@ -18,8 +19,11 @@ import {
   createSettingsRepository,
   endSchedule,
   pauseSchedule,
+  resumeSchedule,
   recordScheduleOccurrence,
   skipScheduleOccurrence,
+  scheduleTemplateForOccurrence,
+  updateEmiSchedule,
 } from "@/data/repositories";
 import { SEED_IDS } from "@/data/seed";
 import type { EmiInstalment } from "@/domain/emi";
@@ -27,6 +31,7 @@ import { buildIcsCalendar } from "@/domain/ics";
 import { toUtcIso } from "@/domain/ids";
 import type { ScheduledTransaction, Split, Transaction } from "@/domain/types";
 import { TransactionForm } from "@/features/transactions/TransactionForm";
+import type { EmiReviewCalculation } from "./EmiReview";
 import { deliverIcsFile, type IcsDeliveryResult } from "./icsDelivery";
 import { ScheduleFilters, type ScheduleFilterState } from "./ScheduleFilters";
 import { ScheduleForm } from "./ScheduleForm";
@@ -45,6 +50,7 @@ const settingsRepository = createSettingsRepository(db);
 export function SchedulesScreen() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<ScheduledTransaction>();
+  const [formSession, setFormSession] = useState(0);
   const [deleting, setDeleting] = useState<ScheduledTransaction>();
   const [recordEditing, setRecordEditing] = useState<{
     schedule: ScheduledTransaction;
@@ -56,14 +62,17 @@ export function SchedulesScreen() {
   });
   const [saveError, setSaveError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [delivery, setDelivery] = useState<IcsDeliveryResult | null>(null);
+  const [delivery, setDelivery] = useState<{
+    scheduleId: string;
+    result: IcsDeliveryResult;
+  } | null>(null);
 
   const data = useLiveQuery(async () => {
     try {
       return {
         schedules: await scheduleRepository.list(),
         allSchedules: await scheduleRepository.list(true),
-        occurrences: await occurrenceRepository.list(),
+        occurrences: await occurrenceRepository.list(true),
         accounts: await accountRepository.list(),
         categories: await categoryRepository.list(),
         categoryGroups: await categoryGroupRepository.list(),
@@ -110,12 +119,14 @@ export function SchedulesScreen() {
   }
 
   function openCreate(): void {
+    setFormSession((current) => current + 1);
     setEditing(undefined);
     setSaveError("");
     setSheetOpen(true);
   }
 
   function openEdit(schedule: ScheduledTransaction): void {
+    setFormSession((current) => current + 1);
     setEditing(schedule);
     setSaveError("");
     setSheetOpen(true);
@@ -137,82 +148,129 @@ export function SchedulesScreen() {
 
   async function createEmiSeries(
     title: string,
-    startAt: string,
     autoRecord: boolean,
     approval: {
       principalAccountId: string;
       loanAccountId: string;
       breakdown: EmiInstalment[];
+      dueDates: string[];
+      calculation?: EmiReviewCalculation;
     },
+    existing?: ScheduledTransaction,
   ): Promise<void> {
     try {
-      const seriesId = crypto.randomUUID();
-      const firstStart = new Date(startAt);
-      for (let index = 0; index < approval.breakdown.length; index += 1) {
-        const row = approval.breakdown[index];
-        if (!row) continue;
-        const occurrenceDate = new Date(firstStart);
-        occurrenceDate.setMonth(firstStart.getMonth() + index);
-        const occurrenceAt = toUtcIso(occurrenceDate);
-        const emiSplits: Split[] = [
-          {
-            id: crypto.randomUUID(),
-            type: "transfer",
-            amount: row.principal,
-            fromAccountId: approval.principalAccountId,
-            toAccountId: approval.loanAccountId,
-            note: "Principal",
-          },
-          ...(row.interest > 0
-            ? [
-                {
-                  id: crypto.randomUUID(),
-                  type: "expense" as const,
-                  amount: row.interest,
-                  accountId: approval.principalAccountId,
-                  categoryId: SEED_IDS.interest,
-                  note: "Interest",
-                },
-              ]
-            : []),
-          ...(row.tax > 0
-            ? [
-                {
-                  id: crypto.randomUUID(),
-                  type: "expense" as const,
-                  amount: row.tax,
-                  accountId: approval.principalAccountId,
-                  categoryId: SEED_IDS.tax,
-                  note: "Tax",
-                },
-              ]
-            : []),
-        ];
-        await scheduleRepository.create({
-          scheduleType: "emi",
-          template: {
-            title: `${title} - Instalment ${index + 1}`,
-            occurredAt: occurrenceAt,
-            currency: "INR",
-            splits: emiSplits,
-            labelIds: [],
-            status: "cleared",
-            note: "",
-          },
-          recurrence: { type: "once" },
-          startAt: occurrenceAt,
-          maxEntries: 1,
+      await ensureDatabaseReady(db);
+      await ensureEmiCategories(db);
+      if (existing) {
+        await updateEmiSchedule(db, existing.id, {
+          title,
           autoRecord,
-          status: "active",
-          seriesId,
-          emi: {
-            index,
+          installments: approval.breakdown.map((row) => ({
+            index: row.index,
             principal: row.principal,
             interest: row.interest,
             tax: row.tax,
-          },
+          })),
         });
+        notifySchedulesChanged();
+        setSheetOpen(false);
+        return;
       }
+      const seriesId = crypto.randomUUID();
+      if (approval.breakdown.length !== approval.dueDates.length) {
+        throw new Error("EMI breakdown is missing an instalment date");
+      }
+      if (
+        approval.breakdown.some(
+          (row) => row.principal === 0 && row.interest === 0 && row.tax === 0,
+        )
+      ) {
+        throw new Error("Every EMI instalment must have a positive amount");
+      }
+      const firstRow = approval.breakdown[0];
+      const firstDueAt = approval.dueDates[0];
+      if (!firstRow || !firstDueAt) {
+        throw new Error("EMI breakdown is missing an instalment date");
+      }
+      if (!approval.calculation) {
+        throw new Error("EMI calculation details are missing");
+      }
+      const firstSplits: Split[] = [
+        ...(firstRow.principal > 0
+          ? [
+              {
+                id: crypto.randomUUID(),
+                type: "transfer" as const,
+                amount: firstRow.principal,
+                fromAccountId: approval.principalAccountId,
+                toAccountId: approval.loanAccountId,
+                note: "Principal",
+              },
+            ]
+          : []),
+        ...(firstRow.interest > 0
+          ? [
+              {
+                id: crypto.randomUUID(),
+                type: "expense" as const,
+                amount: firstRow.interest,
+                accountId: approval.principalAccountId,
+                categoryId: SEED_IDS.interest,
+                note: "Interest",
+              },
+            ]
+          : []),
+        ...(firstRow.tax > 0
+          ? [
+              {
+                id: crypto.randomUUID(),
+                type: "expense" as const,
+                amount: firstRow.tax,
+                accountId: approval.principalAccountId,
+                categoryId: SEED_IDS.tax,
+                note: "Tax",
+              },
+            ]
+          : []),
+      ];
+      await scheduleRepository.create({
+        scheduleType: "emi",
+        template: {
+          title,
+          occurredAt: firstDueAt,
+          currency: "INR",
+          splits: firstSplits,
+          labelIds: [],
+          status: "cleared",
+          note: "",
+        },
+        recurrence: { type: "every", n: 1, unit: "month" },
+        startAt: firstDueAt,
+        maxEntries: approval.breakdown.length,
+        autoRecord,
+        status: "active",
+        seriesId,
+        emi: {
+          principalAccountId: approval.principalAccountId,
+          loanAccountId: approval.loanAccountId,
+          interestCategoryId: SEED_IDS.interest,
+          taxCategoryId: SEED_IDS.tax,
+          calculation: approval.calculation,
+          installments: approval.breakdown.map((row, index) => {
+            const dueAt = approval.dueDates[index];
+            if (!dueAt) {
+              throw new Error("EMI breakdown is missing an instalment date");
+            }
+            return {
+              index,
+              dueAt,
+              principal: row.principal,
+              interest: row.interest,
+              tax: row.tax,
+            };
+          }),
+        },
+      });
       notifySchedulesChanged();
       setSheetOpen(false);
     } catch (caught) {
@@ -246,6 +304,7 @@ export function SchedulesScreen() {
     setActionError("");
     try {
       await recordScheduleOccurrence(db, schedule.id, occurrenceAt);
+      notifySchedulesChanged();
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -262,6 +321,7 @@ export function SchedulesScreen() {
     setActionError("");
     try {
       await skipScheduleOccurrence(db, schedule.id, occurrenceAt);
+      notifySchedulesChanged();
     } catch (caught) {
       setActionError(
         caught instanceof Error ? caught.message : "Unable to skip occurrence",
@@ -272,18 +332,22 @@ export function SchedulesScreen() {
   function syntheticEditingTransaction(): Transaction | undefined {
     if (!recordEditing) return undefined;
     const now = toUtcIso(new Date());
+    const template = scheduleTemplateForOccurrence(
+      recordEditing.schedule,
+      recordEditing.occurrenceAt,
+    );
     return {
       id: crypto.randomUUID(),
       createdAt: now,
       updatedAt: now,
       deleted: false,
-      title: recordEditing.schedule.template.title,
+      title: template.title,
       occurredAt: recordEditing.occurrenceAt,
       currency: "INR",
-      splits: recordEditing.schedule.template.splits,
-      labelIds: recordEditing.schedule.template.labelIds,
-      status: recordEditing.schedule.template.status,
-      note: recordEditing.schedule.template.note,
+      splits: template.splits,
+      labelIds: template.labelIds,
+      status: template.status,
+      note: template.note,
       scheduleId: recordEditing.schedule.id,
       occurrenceAt: recordEditing.occurrenceAt,
     };
@@ -305,18 +369,29 @@ export function SchedulesScreen() {
         note: transaction.note,
       },
     );
+    notifySchedulesChanged();
     setRecordEditing(undefined);
   }
 
-  async function exportReminders(): Promise<void> {
+  async function exportReminders(
+    schedule: ScheduledTransaction,
+  ): Promise<void> {
     setActionError("");
     try {
-      const calendar = buildIcsCalendar(schedules, {
+      const calendar = buildIcsCalendar([schedule], {
         dtstamp: toUtcIso(new Date()),
         leadMinutes,
         appUrl: window.location.href,
       });
-      setDelivery(await deliverIcsFile(calendar));
+      const safeTitle = schedule.template.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const result = await deliverIcsFile(
+        calendar,
+        `localedger-${safeTitle || schedule.id}.ics`,
+      );
+      setDelivery({ scheduleId: schedule.id, result });
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -361,7 +436,7 @@ export function SchedulesScreen() {
       ) : null}
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold">Scheduled transactions (α)</h2>
+          <h2 className="text-xl font-semibold">Scheduled transactions</h2>
           <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Plan upcoming entries and EMI series.
           </p>
@@ -414,6 +489,17 @@ export function SchedulesScreen() {
                   ),
                 )
             }
+            onResume={(schedule) =>
+              void resumeSchedule(db, schedule.id)
+                .then(() => notifySchedulesChanged())
+                .catch((caught) =>
+                  setActionError(
+                    caught instanceof Error
+                      ? caught.message
+                      : "Unable to resume",
+                  ),
+                )
+            }
             onEnd={(schedule) =>
               void endSchedule(db, schedule.id)
                 .then(() => notifySchedulesChanged())
@@ -432,9 +518,8 @@ export function SchedulesScreen() {
             onSkip={(schedule, occurrenceAt) =>
               void skipOccurrence(schedule, occurrenceAt)
             }
-            onExport={function (): void {
-              throw new Error("Function not implemented.");
-            }}
+            onExport={(schedule) => void exportReminders(schedule)}
+            delivery={delivery}
           />
         </>
       ) : (
@@ -469,26 +554,6 @@ export function SchedulesScreen() {
         </ul>
       )}
 
-      <div className="space-y-3 rounded-lg border p-4 dark:border-gray-800">
-        <p className="text-sm text-gray-600 dark:text-gray-400">
-          Reminders are repeatable snapshots for your calendar.
-        </p>
-        {delivery ? (
-          <p role="status" className="text-sm text-green-700">
-            {delivery === "shared"
-              ? "Reminder calendar shared."
-              : "Reminder calendar downloaded."}
-          </p>
-        ) : null}
-        <Button
-          onClick={() => void exportReminders()}
-          disabled={schedules.length === 0}
-        >
-          <CalendarClock className="mr-2 h-4 w-4" aria-hidden="true" />
-          Export .ics
-        </Button>
-      </div>
-
       <Sheet
         open={sheetOpen}
         title={editing ? "Edit schedule" : "New schedule"}
@@ -500,7 +565,18 @@ export function SchedulesScreen() {
           </p>
         ) : null}
         <ScheduleForm
+          key={`${editing?.id ?? "new-schedule"}:${formSession}`}
           editing={editing}
+          handledOccurrences={
+            editing
+              ? occurrences
+                  .filter((occurrence) => occurrence.scheduleId === editing.id)
+                  .map(({ occurrenceAt, outcome }) => ({
+                    occurrenceAt,
+                    outcome,
+                  }))
+              : []
+          }
           accounts={accounts}
           categories={categories}
           categoryGroups={categoryGroups}

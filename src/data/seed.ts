@@ -254,7 +254,12 @@ export async function seedDefaults(
 
         for (const category of definition.categories) {
           categories.push({
-            id: crypto.randomUUID(),
+            id:
+              definition.kind === "expense" && category.name === "Interest"
+                ? SEED_IDS.interest
+                : definition.kind === "expense" && category.name === "Tax"
+                  ? SEED_IDS.tax
+                  : crypto.randomUUID(),
             createdAt: timestamp,
             updatedAt: timestamp,
             deleted: false,
@@ -338,6 +343,64 @@ export async function seedDefaults(
         key: "schema",
         version: LOCAL_SCHEMA_VERSION,
       });
+    },
+  );
+}
+
+export async function ensureEmiCategories(
+  database: LocaledgerDatabase,
+  now = new Date(),
+): Promise<void> {
+  const timestamp = seedTimestamp(now);
+  await database.transaction(
+    "rw",
+    [database.categoryGroups, database.categories],
+    async () => {
+      const groups = (
+        await database.categoryGroups
+          .filter((group) => !group.deleted && group.kind === "expense")
+          .toArray()
+      ).map((group) => categoryGroupSchema.parse(group));
+      const group =
+        groups.find((candidate) => candidate.name === "Finance & Taxes") ??
+        groups.find((candidate) => candidate.id === SEED_IDS.expenseGroup) ??
+        groups[0];
+      if (!group) {
+        throw new Error(
+          "Cannot initialize EMI categories without an expense category group",
+        );
+      }
+
+      for (const [id, name, icon] of [
+        [SEED_IDS.interest, "Interest", "percent"],
+        [SEED_IDS.tax, "Tax", "receipt"],
+      ] as const) {
+        const existing = await database.categories.get(id);
+        if (existing) {
+          const parsed = categorySchema.parse(existing);
+          if (
+            parsed.deleted ||
+            parsed.kind !== "expense" ||
+            parsed.name !== name
+          ) {
+            throw new Error(`Built-in EMI category ${name} is invalid`);
+          }
+          continue;
+        }
+
+        await database.categories.add(
+          categorySchema.parse({
+            id,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            deleted: false,
+            name,
+            icon,
+            groupId: group.id,
+            kind: "expense",
+          }),
+        );
+      }
     },
   );
 }

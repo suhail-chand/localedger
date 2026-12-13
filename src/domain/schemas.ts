@@ -162,6 +162,73 @@ export const recurrenceSchema = z.discriminatedUnion("type", [
     .strict(),
 ]);
 
+const emiSeriesInstalmentSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    dueAt: utcIsoSchema,
+    principal: paiseSchema.refine((value) => value >= 0),
+    interest: paiseSchema.refine((value) => value >= 0),
+    tax: paiseSchema.refine((value) => value >= 0),
+  })
+  .strict()
+  .refine(
+    (row) => row.principal > 0 || row.interest > 0 || row.tax > 0,
+    "EMI instalment must have a positive amount",
+  );
+
+const emiSeriesSchema = z
+  .object({
+    principalAccountId: uuidSchema,
+    loanAccountId: uuidSchema,
+    interestCategoryId: uuidSchema,
+    taxCategoryId: uuidSchema,
+    calculation: z
+      .object({
+        annualInterestRateBps: z.number().int().nonnegative().safe(),
+        taxRateBps: z.number().int().nonnegative().safe(),
+        interestType: z.enum(["flat", "reducing"]),
+      })
+      .strict()
+      .optional(),
+    installments: z
+      .array(emiSeriesInstalmentSchema)
+      .min(1)
+      .superRefine((installments, context) => {
+        for (let index = 0; index < installments.length; index += 1) {
+          const current = installments[index];
+          const previous = installments[index - 1];
+          if (current?.index !== index) {
+            context.addIssue({
+              code: "custom",
+              message: "EMI instalment indexes must be consecutive",
+              path: [index, "index"],
+            });
+          }
+          if (previous && current && current.dueAt <= previous.dueAt) {
+            context.addIssue({
+              code: "custom",
+              message: "EMI instalment dates must be strictly increasing",
+              path: [index, "dueAt"],
+            });
+          }
+        }
+      }),
+  })
+  .strict()
+  .refine(
+    (emi) => emi.principalAccountId !== emi.loanAccountId,
+    "EMI accounts must differ",
+  );
+
+const legacyEmiSchema = z
+  .object({
+    index: z.number().int().nonnegative(),
+    principal: paiseSchema,
+    interest: paiseSchema,
+    tax: paiseSchema,
+  })
+  .strict();
+
 export const scheduledTransactionSchema = baseRecordSchema
   .extend({
     scheduleType: z.enum(["one_time", "recurring", "emi"]),
@@ -184,17 +251,40 @@ export const scheduledTransactionSchema = baseRecordSchema
     status: z.enum(["active", "paused", "completed"]),
     lastEvaluatedAt: utcIsoSchema.optional(),
     seriesId: uuidSchema.optional(),
-    emi: z
-      .object({
-        index: z.number().int().nonnegative(),
-        principal: paiseSchema,
-        interest: paiseSchema,
-        tax: paiseSchema,
-      })
-      .strict()
-      .optional(),
+    emi: z.union([legacyEmiSchema, emiSeriesSchema]).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((schedule, context) => {
+    if (!schedule.emi || !("installments" in schedule.emi)) {
+      return;
+    }
+    if (
+      schedule.scheduleType !== "emi" ||
+      schedule.recurrence.type !== "every" ||
+      schedule.recurrence.n !== 1 ||
+      schedule.recurrence.unit !== "month"
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "An EMI series must recur monthly",
+        path: ["recurrence"],
+      });
+    }
+    if (schedule.maxEntries !== schedule.emi.installments.length) {
+      context.addIssue({
+        code: "custom",
+        message: "EMI entry count must match its instalment count",
+        path: ["maxEntries"],
+      });
+    }
+    if (schedule.startAt !== schedule.emi.installments[0]?.dueAt) {
+      context.addIssue({
+        code: "custom",
+        message: "EMI start date must match its first instalment",
+        path: ["startAt"],
+      });
+    }
+  });
 
 export const occurrenceRecordSchema = baseRecordSchema
   .extend({

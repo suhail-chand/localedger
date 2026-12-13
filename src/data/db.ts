@@ -121,6 +121,10 @@ export async function ensureDatabaseReady(
     await migrateCategoryFallbacks(database);
     return;
   }
+  if (metadata.version === 2) {
+    await migrateEmiReviewInputs(database);
+    return;
+  }
   if (metadata.version !== LOCAL_SCHEMA_VERSION) {
     throw new Error(
       `IndexedDB schema version ${metadata.version} cannot be migrated to ${LOCAL_SCHEMA_VERSION}`,
@@ -172,6 +176,31 @@ async function migrateLegacySchema(
         key: "schema",
         version: 1,
       } satisfies SchemaMetadata);
+    },
+  );
+}
+
+async function migrateEmiReviewInputs(
+  database: LocaledgerDatabase,
+): Promise<void> {
+  await database.transaction(
+    "rw",
+    [database.metadata, database.scheduledTransactions],
+    async () => {
+      const metadata = schemaMetadataSchema.parse(
+        await database.metadata.get("schema"),
+      );
+      if (metadata.version !== 2) {
+        throw new Error("Cannot migrate EMI review inputs from this schema");
+      }
+
+      for (const schedule of await database.scheduledTransactions.toArray()) {
+        scheduledTransactionSchema.parse(schedule);
+      }
+      await database.metadata.put({
+        key: "schema",
+        version: LOCAL_SCHEMA_VERSION,
+      });
     },
   );
 }

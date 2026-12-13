@@ -113,6 +113,16 @@ function migrateCategoryFallbacks(document: BackupDocument): BackupDocument {
   });
 }
 
+function migrateEmiReviewInputs(document: BackupDocument): BackupDocument {
+  if (document.schemaVersion !== 2) {
+    return document;
+  }
+  return backupDocumentSchema.parse({
+    ...document,
+    schemaVersion: 3,
+  });
+}
+
 export type BackupIntegrityKind =
   | "splitAccount"
   | "splitCategory"
@@ -470,7 +480,7 @@ export function parseBackupJson(json: string): BackupDocument {
   const parsed = backupDocumentSchema.parse(parsedJson);
   assertSupportedSchemaVersion(parsed.schemaVersion);
   validateUniqueIds(parsed);
-  const document = migrateCategoryFallbacks(parsed);
+  const document = migrateEmiReviewInputs(migrateCategoryFallbacks(parsed));
   validateUniqueIds(document);
   validateBackupReferentialIntegrity(document);
   return document;
