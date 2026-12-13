@@ -8,6 +8,13 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { db, ensureDatabaseReady } from "@/data/db";
+import {
+  completeLocalSetup,
+  getDeviceSettings,
+  updateDeviceSettings,
+} from "@/data/deviceSettings";
+import { LOCAL_SCHEMA_VERSION } from "@/data/migrations";
 
 const scheduleEvaluation = vi.hoisted(() => ({
   evaluateSchedules: vi.fn(() =>
@@ -19,6 +26,37 @@ const scheduleEvaluation = vi.hoisted(() => ({
   ),
 }));
 
+const syncRuntime = vi.hoisted(() => ({
+  getInMemoryAccessToken: vi.fn(() => "memory-token"),
+  runSync: vi.fn(() =>
+    Promise.resolve({
+      status: "synced" as const,
+      merged: {},
+      uploadedFiles: 0,
+    }),
+  ),
+}));
+
+vi.mock("@/sync/auth", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/sync/auth")>();
+  return {
+    ...actual,
+    getInMemoryAccessToken: syncRuntime.getInMemoryAccessToken,
+  };
+});
+
+vi.mock("@/sync/driveClient", () => ({
+  GoogleDriveClient: class {},
+}));
+
+vi.mock("@/sync/syncEngine", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/sync/syncEngine")>();
+  return {
+    ...actual,
+    runSync: syncRuntime.runSync,
+  };
+});
+
 vi.mock("@/data/scheduleEvaluation", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/data/scheduleEvaluation")>();
@@ -29,12 +67,64 @@ vi.mock("@/data/scheduleEvaluation", async (importOriginal) => {
 });
 
 describe("App", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     window.history.replaceState(null, "", "#/");
     scheduleEvaluation.evaluateSchedules.mockClear();
+    syncRuntime.runSync.mockClear();
+    syncRuntime.getInMemoryAccessToken.mockReturnValue("memory-token");
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       value: "visible",
+    });
+    await ensureDatabaseReady(db);
+    await completeLocalSetup(db);
+  });
+
+  it("redirects a new installation to setup", async () => {
+    await updateDeviceSettings(db, {
+      setupComplete: false,
+      storageMode: "local",
+    });
+    window.history.replaceState(null, "", "#/");
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Set up Localedger" }),
+    ).toBeInTheDocument();
+  });
+
+  it("completing local setup opens the transactions screen", async () => {
+    const user = userEvent.setup();
+    await updateDeviceSettings(db, {
+      setupComplete: false,
+      storageMode: "local",
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
+
+    expect(
+      await screen.findAllByRole("heading", { name: "Transactions" }),
+    ).not.toHaveLength(0);
+    expect(await getDeviceSettings(db)).toMatchObject({
+      storageMode: "local",
+      setupComplete: true,
+    });
+  });
+
+  it("keeps initialization failures visible instead of entering the app", async () => {
+    await db.metadata.put({
+      key: "schema",
+      version: LOCAL_SCHEMA_VERSION + 1,
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not initialize Localedger",
+    );
+    await db.metadata.put({
+      key: "schema",
+      version: LOCAL_SCHEMA_VERSION,
     });
   });
 
@@ -42,7 +132,7 @@ describe("App", () => {
     render(<App />);
 
     expect(
-      screen.getAllByRole("heading", { name: "Transactions" }).length,
+      (await screen.findAllByRole("heading", { name: "Transactions" })).length,
     ).toBeGreaterThan(0);
     await waitFor(() => {
       expect(screen.getAllByRole("status").length).toBeGreaterThan(0);
@@ -53,7 +143,9 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const labelsLink = screen.getAllByRole("link", { name: "Labels" }).at(0);
+    const labelsLink = (
+      await screen.findAllByRole("link", { name: "Labels" })
+    ).at(0);
     if (!labelsLink) throw new Error("Labels navigation link was not rendered");
     await user.click(labelsLink);
     expect(
@@ -74,9 +166,9 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const accountsLink = screen
-      .getAllByRole("link", { name: "Accounts" })
-      .at(0);
+    const accountsLink = (
+      await screen.findAllByRole("link", { name: "Accounts" })
+    ).at(0);
     if (!accountsLink)
       throw new Error("Accounts navigation link was not rendered");
     await user.click(accountsLink);
@@ -98,7 +190,9 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const payeesLink = screen.getAllByRole("link", { name: "Payees" }).at(0);
+    const payeesLink = (
+      await screen.findAllByRole("link", { name: "Payees" })
+    ).at(0);
     if (!payeesLink) throw new Error("Payees navigation link was not rendered");
     await user.click(payeesLink);
     expect(
@@ -117,12 +211,27 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
+  it("navigates to settings", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const settingsLink = (
+      await screen.findAllByRole("link", { name: "Settings" })
+    ).at(0);
+    if (!settingsLink) throw new Error("Settings navigation link was not rendered");
+    await user.click(settingsLink);
+
+    expect(
+      screen.getAllByRole("heading", { name: "Settings" }).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("redirects unknown hash routes to transactions", async () => {
     window.history.replaceState(null, "", "#/unknown");
     render(<App />);
 
     expect(
-      screen.getAllByRole("heading", { name: "Transactions" }).length,
+      (await screen.findAllByRole("heading", { name: "Transactions" })).length,
     ).toBeGreaterThan(0);
   });
 
@@ -149,8 +258,42 @@ describe("App", () => {
     });
     fireEvent(document, new Event("visibilitychange"));
     await waitFor(() => {
-      expect(scheduleEvaluation.evaluateSchedules.mock.calls.length).toBeGreaterThan(
+      expect(
+        scheduleEvaluation.evaluateSchedules.mock.calls.length,
+      ).toBeGreaterThan(initialCalls);
+    });
+  });
+
+  it("starts Drive sync on open, on hidden, and for manual sync events", async () => {
+    await updateDeviceSettings(db, {
+      storageMode: "drive",
+      setupComplete: true,
+      googleClientId: "123456789-abc.apps.googleusercontent.com",
+    });
+    render(<App />);
+
+    await waitFor(() => {
+      expect(syncRuntime.runSync).toHaveBeenCalled();
+    });
+    const initialCalls = syncRuntime.runSync.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => {
+      expect(syncRuntime.runSync.mock.calls.length).toBeGreaterThan(
         initialCalls,
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    fireEvent(window, new Event("localedger:sync-now"));
+    await waitFor(() => {
+      expect(syncRuntime.runSync.mock.calls.length).toBeGreaterThan(
+        initialCalls + 1,
       );
     });
   });
