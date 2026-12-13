@@ -71,6 +71,24 @@ export async function updateDeviceSettings(
   return updated;
 }
 
+export async function completeLocalSetup(
+  database: LocaledgerDatabase,
+): Promise<DeviceSettings> {
+  return updateDeviceSettings(database, {
+    storageMode: "local",
+    setupComplete: true,
+  });
+}
+
+export async function disconnectDrive(
+  database: LocaledgerDatabase,
+): Promise<DeviceSettings> {
+  return updateDeviceSettings(database, {
+    storageMode: "local",
+    setupComplete: true,
+  });
+}
+
 export async function requestPersistentStorage(
   storage: StoragePersistenceApi | undefined,
 ): Promise<Exclude<PersistentStorageStatus, "checking">> {
