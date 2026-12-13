@@ -18,4 +18,24 @@ describe("ScheduleFilters", () => {
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(onChange).toHaveBeenLastCalledWith({ sort: "next_due" });
   });
+
+  it("supports multi-select recurrence and status filters", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <ScheduleFilters filters={{ sort: "next_due" }} onChange={onChange} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Recurrence filter" }));
+    await user.click(screen.getByRole("checkbox", { name: "One-time" }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ scheduleTypes: ["one_time"] }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Status filter" }));
+    await user.click(screen.getByRole("checkbox", { name: "Active" }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ statuses: ["active"] }),
+    );
+  });
 });

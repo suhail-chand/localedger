@@ -146,6 +146,48 @@ describe("ICS export", () => {
     expect(calendar).toContain("UID:11111111-1111-4111-8111-111111111111-1@");
   });
 
+  it("exports each EMI series instalment as a dated, standalone event", () => {
+    const calendar = buildIcsCalendar(
+      [
+        schedule({
+          scheduleType: "emi",
+          maxEntries: 2,
+          endAt: undefined,
+          emi: {
+            principalAccountId: "33333333-3333-4333-8333-333333333333",
+            loanAccountId: "44444444-4444-4444-8444-444444444444",
+            interestCategoryId: "55555555-5555-4555-8555-555555555555",
+            taxCategoryId: "66666666-6666-4666-8666-666666666666",
+            installments: [
+              {
+                index: 0,
+                dueAt: "2026-01-31T10:30:00.000Z",
+                principal: toPaise(10000),
+                interest: toPaise(1000),
+                tax: toPaise(180),
+              },
+              {
+                index: 1,
+                dueAt: "2026-02-28T10:30:00.000Z",
+                principal: toPaise(11000),
+                interest: toPaise(900),
+                tax: toPaise(162),
+              },
+            ],
+          },
+        }),
+      ],
+      { dtstamp: "2026-01-01T00:00:00.000Z" },
+    );
+
+    expect(calendar.match(/BEGIN:VEVENT/g)?.length).toBe(2);
+    expect(calendar).toContain("DTSTART:20260131T103000Z");
+    expect(calendar).toContain("DTSTART:20260228T103000Z");
+    expect(calendar).toContain("UID:11111111-1111-4111-8111-111111111111-2@");
+    expect(calendar).toContain("Principal: \u20B9110.00");
+    expect(calendar).not.toContain("RRULE:");
+  });
+
   it("matches a full-calendar snapshot", () => {
     const calendar = buildIcsCalendar([schedule()], {
       dtstamp: "2026-01-01T00:00:00.000Z",

@@ -47,23 +47,6 @@ export function ScheduleFilters({ filters, onChange }: ScheduleFiltersProps) {
             className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 dark:border-gray-700 dark:bg-gray-950"
           />
         </label>
-        <label className="text-sm">
-          Sort
-          <select
-            value={filters.sort ?? "next_due"}
-            onChange={(event) =>
-              onChange({
-                ...filters,
-                sort: event.target.value as ScheduleFilterState["sort"],
-              })
-            }
-            className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 dark:border-gray-700 dark:bg-gray-950"
-          >
-            <option value="next_due">Next due</option>
-            <option value="title">Title</option>
-            <option value="recent">Recently updated</option>
-          </select>
-        </label>
         <MultiSelect
           label="Recurrence"
           options={[
@@ -97,10 +80,27 @@ export function ScheduleFilters({ filters, onChange }: ScheduleFiltersProps) {
             toggle("occurrenceStates", value, checked)
           }
         />
+        <label className="text-sm">
+          Sort
+          <select
+            value={filters.sort ?? "next_due"}
+            onChange={(event) =>
+              onChange({
+                ...filters,
+                sort: event.target.value as ScheduleFilterState["sort"],
+              })
+            }
+            className="mt-1 min-h-11 w-full rounded-lg border border-gray-300 px-3 dark:border-gray-700 dark:bg-gray-950"
+          >
+            <option value="next_due">Next due</option>
+            <option value="title">Title</option>
+            <option value="recent">Recently updated</option>
+          </select>
+        </label>
       </div>
       <Button
         variant="secondary"
-        className="mt-3"
+        className="mt-3 mb-3"
         onClick={() => onChange({ sort: "next_due" })}
       >
         Clear filters
@@ -155,6 +155,7 @@ function MultiSelect<T extends string>({
       <span className="mb-1 block">{label}</span>
       <details ref={detailsRef} className="relative min-w-0">
         <summary
+          role="button"
           aria-label={`${label} filter`}
           className="flex min-h-11 min-w-0 cursor-pointer items-center justify-between rounded-lg border border-gray-300 px-3 dark:border-gray-700 dark:bg-gray-950"
         >

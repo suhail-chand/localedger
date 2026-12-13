@@ -177,6 +177,19 @@ describe("JSON backup and restore", () => {
     );
   });
 
+  it("migrates a schema-v2 backup without changing its records", async () => {
+    const database = await setupDatabase("backup-v2-migration");
+    const current = JSON.parse(
+      await exportBackup(database, new Date("2026-11-26T12:00:00.000Z")),
+    ) as BackupDocument;
+    const previous = { ...current, schemaVersion: 2 };
+
+    const migrated = parseBackupJson(JSON.stringify(previous));
+
+    expect(migrated.schemaVersion).toBe(LOCAL_SCHEMA_VERSION);
+    expect(migrated.data).toEqual(previous.data);
+  });
+
   it("refuses to export data with dangling references", async () => {
     const database = await setupDatabase("backup-export-integrity");
     await database.transactions.put({

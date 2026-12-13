@@ -77,6 +77,7 @@ export default function App() {
       evaluating = true;
       try {
         await ensureDatabaseReady(db);
+        if (cancelled) return;
         await evaluateSchedules(db);
         if (!cancelled) {
           setScheduleError("");
@@ -106,7 +107,6 @@ export default function App() {
 
     void evaluateInForeground();
     document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleSchedulesChanged);
     window.addEventListener(
       "localedger:schedules-changed",
       handleSchedulesChanged,
@@ -115,7 +115,6 @@ export default function App() {
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("focus", handleSchedulesChanged);
       window.removeEventListener(
         "localedger:schedules-changed",
         handleSchedulesChanged,

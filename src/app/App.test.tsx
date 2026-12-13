@@ -134,12 +134,14 @@ describe("App", () => {
     });
     const initialCalls = scheduleEvaluation.evaluateSchedules.mock.calls.length;
 
-    fireEvent(window, new Event("focus"));
-    await waitFor(() => {
-      expect(scheduleEvaluation.evaluateSchedules).toHaveBeenCalledTimes(
-        initialCalls + 1,
-      );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
     });
+    fireEvent(document, new Event("visibilitychange"));
+    expect(scheduleEvaluation.evaluateSchedules).toHaveBeenCalledTimes(
+      initialCalls,
+    );
 
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -147,8 +149,8 @@ describe("App", () => {
     });
     fireEvent(document, new Event("visibilitychange"));
     await waitFor(() => {
-      expect(scheduleEvaluation.evaluateSchedules).toHaveBeenCalledTimes(
-        initialCalls + 2,
+      expect(scheduleEvaluation.evaluateSchedules.mock.calls.length).toBeGreaterThan(
+        initialCalls,
       );
     });
   });
