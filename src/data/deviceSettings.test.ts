@@ -8,6 +8,8 @@ import {
   type LocaledgerDatabase,
 } from "@/data/db";
 import {
+  completeLocalSetup,
+  disconnectDrive,
   getDeviceSettings,
   initializeDeviceSettings,
   requestPersistentStorage,
@@ -63,6 +65,40 @@ describe("device settings", () => {
     });
 
     expect(await getDeviceSettings(database)).toEqual(updated);
+  });
+
+  it("completes setup in local mode", async () => {
+    const database = await setupDatabase("device-settings-local-setup");
+    await initializeDeviceSettings(database, {
+      idFactory: () => "40000000-0000-4000-8000-000000000003",
+    });
+
+    await expect(completeLocalSetup(database)).resolves.toEqual({
+      key: "device",
+      deviceId: "40000000-0000-4000-8000-000000000003",
+      storageMode: "local",
+      setupComplete: true,
+    });
+  });
+
+  it("disconnects Drive without deleting local data or the saved Client ID", async () => {
+    const database = await setupDatabase("device-settings-disconnect");
+    await initializeDeviceSettings(database, {
+      idFactory: () => "40000000-0000-4000-8000-000000000004",
+    });
+    await updateDeviceSettings(database, {
+      storageMode: "drive",
+      googleClientId: "localedger.apps.googleusercontent.com",
+      lastSync: "2026-11-26T18:00:00.000Z",
+      setupComplete: true,
+    });
+
+    await expect(disconnectDrive(database)).resolves.toMatchObject({
+      storageMode: "local",
+      googleClientId: "localedger.apps.googleusercontent.com",
+      lastSync: "2026-11-26T18:00:00.000Z",
+      setupComplete: true,
+    });
   });
 
   it("rejects corrupt device settings instead of silently fixing them", async () => {
